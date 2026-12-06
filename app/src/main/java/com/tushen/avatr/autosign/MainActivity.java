@@ -14,6 +14,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.text.Layout;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -311,13 +312,24 @@ public class MainActivity extends Activity {
 
         logView = text("等待连接…", 11, Color.rgb(126, 224, 163), false);
         logView.setTypeface(Typeface.MONOSPACE);
-        logView.setPadding(0, dp(8), dp(4), dp(12));
+        logView.setPadding(0, dp(8), dp(4), dp(16));
         logView.setTextIsSelectable(false);
+
         ScrollView logScroll = new ScrollView(this);
         logScroll.setVerticalScrollBarEnabled(true);
+        logScroll.setOverScrollMode(View.OVER_SCROLL_ALWAYS);
+        logScroll.setNestedScrollingEnabled(true);
         logScroll.setBackgroundColor(DARK);
         logScroll.addView(logView, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        logScroll.setOnTouchListener((v, event) -> {
+            if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(true);
+            if (event.getActionMasked() == MotionEvent.ACTION_UP
+                    || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(false);
+            }
+            return false;
+        });
         card.addView(logScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(300)));
     }
