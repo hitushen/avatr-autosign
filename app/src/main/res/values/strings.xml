@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">阿维塔无感签到</string>
+    <string name="xposed_desc">阿维塔无感签到</string>
+</resources>

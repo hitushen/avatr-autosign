@@ -1,0 +1,19 @@
+# Gradle
+.gradle/
+build/
+local.properties
+
+# IDE
+.idea/
+*.iml
+
+# Debug work files
+work/
+
+# APKs (release assets go to GitHub Releases)
+*.apk
+*.aab
+
+# OS
+.DS_Store
+Thumbs.db

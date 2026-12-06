@@ -1,0 +1,457 @@
+package com.tushen.avatr.autosign.hook;
+
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+
+import com.tushen.avatr.autosign.util.Logs;
+
+import org.json.JSONObject;
+
+import java.text.SimpleDateFormat;
+import java.util.Calendar;
+import java.util.Date;
+import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedHelpers;
+
+public final class AppRuntime {
+    public static final String TARGET_PACKAGE = "com.avatar.buyer.client";
+    public static final String MODULE_PACKAGE = "com.tushen.avatr.autosign";
+    public static final String ACTION_COMMAND = MODULE_PACKAGE + ".COMMAND";
+    public static final String ACTION_STATUS = MODULE_PACKAGE + ".STATUS";
+    public static final String ACTION_INTERNAL_ALARM = MODULE_PACKAGE + ".INTERNAL_ALARM";
+    private static final String APP_ALARM_RECEIVER = "com.avatar.car.ui.widget.AlarmReceiver";
+    private static final String PREFS = "avatr_autosign";
+    private static final Pattern JWT = Pattern.compile("eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+");
+    private static final String TASK_CENTER_URL =
+            "https://m.avatr.com/activities/community/taskCenter?isFullScreen=true&freshValue=1";
+
+    private final Context context;
+    private final ClassLoader cl;
+    private final SharedPreferences prefs;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final AtomicBoolean running = new AtomicBoolean(false);
+    private volatile String token;
+    private volatile String refreshToken;
+    private volatile long tokenTime;
+    private HeadlessSignIn current;
+
+    public AppRuntime(Context context, ClassLoader cl) {
+        this.context = context;
+        this.cl = cl;
+        try {
+            java.io.File dir = new java.io.File(context.getFilesDir(), "avatr_autosign");
+            dir.mkdirs();
+            Logs.setFile(new java.io.File(dir, "hook.log"));
+        } catch (Throwable ignored) {}
+        this.prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        this.token = prefs.getString("token", "");
+        this.refreshToken = prefs.getString("refresh_token", "");
+        this.tokenTime = prefs.getLong("token_time", 0L);
+    }
+
+    public void start() {
+        Logs.log("Runtime", "启动 pid=" + android.os.Process.myPid());
+        installCommandReceiver();
+        installAlarmReceiverHook();
+        sendStatus();
+        scheduleNextAlarm();
+        if (isEnabled() && !isSignedToday()) {
+            main.postDelayed(() -> io.execute(this::runSignIn), 8000L);
+        }
+        main.postDelayed(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (isEnabled() && !isSignedToday()) io.execute(AppRuntime.this::runSignIn);
+                } finally {
+                    main.postDelayed(this, 6L * 60L * 60L * 1000L);
+                }
+            }
+        }, 6L * 60L * 60L * 1000L);
+    }
+
+    // ---------------- token ----------------
+
+    public void onToken(String key, String value) {
+        if (value == null) return;
+        Matcher m = JWT.matcher(value);
+        if (!m.find()) return;
+        String jwt = m.group();
+        String payload = payloadOf(jwt);
+        if (payload.contains("accessSecret") || payload.contains("accessAppIdID")) {
+            Logs.log("Token", "跳过 IVCS accessToken (len=" + jwt.length() + ")");
+            return;
+        }
+        long exp = expOf(jwt);
+        long now = System.currentTimeMillis() / 1000L;
+        boolean longLived = exp > 0 && (exp - now) > 2L * 24 * 3600;
+        String k = key == null ? "" : key.toLowerCase(Locale.ROOT);
+        if (k.contains("refresh") || (!k.contains("login") && longLived)) {
+            if (!jwt.equals(refreshToken)) {
+                refreshToken = jwt;
+                prefs.edit().putString("refresh_token", jwt).apply();
+                Logs.log("Token", "refreshToken (len=" + jwt.length() + ", exp=" + exp + ")");
+            }
+            return;
+        }
+        setLoginToken(jwt, "prefs:" + key);
+    }
+
+    public void onLoginToken(String value, String source) {
+        if (value == null || value.isEmpty()) return;
+        Matcher m = JWT.matcher(value);
+        if (!m.find()) return;
+        String jwt = m.group();
+        if (payloadOf(jwt).contains("accessSecret")) return;
+        setLoginToken(jwt, source);
+    }
+
+    private void setLoginToken(String jwt, String source) {
+        if (jwt.equals(token)) return;
+        token = jwt;
+        tokenTime = System.currentTimeMillis();
+        prefs.edit().putString("token", jwt).putLong("token_time", tokenTime).apply();
+        Logs.log("Token", "loginToken from " + source + " (len=" + jwt.length() + ", exp=" + expOf(jwt) + ")");
+    }
+
+    private static String extractJson(String json, String key) {
+        if (json == null) return "";
+        try {
+            int i = json.indexOf("\"" + key + "\":");
+            if (i < 0) return "";
+            int s = i + key.length() + 3;
+            if (s < json.length() && json.charAt(s) == '"') {
+                int e = json.indexOf('"', s + 1);
+                return json.substring(s + 1, e);
+            }
+            int e = s;
+            while (e < json.length() && ",}]".indexOf(json.charAt(e)) < 0) e++;
+            return json.substring(s, e).trim();
+        } catch (Throwable t) { return ""; }
+    }
+
+    private static String payloadOf(String jwt) {
+        try {
+            String[] p = jwt.split("\\.");
+            if (p.length < 2) return "";
+            String b = p[1];
+            while (b.length() % 4 != 0) b += "=";
+            byte[] d = java.util.Base64.getUrlDecoder().decode(b);
+            return new String(d, java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Throwable t) { return ""; }
+    }
+
+    private static long expOf(String jwt) {
+        try {
+            String payload = payloadOf(jwt);
+            int i = payload.indexOf("\"exp\":");
+            if (i < 0) return 0;
+            int s = i + 6, e = s;
+            while (e < payload.length() && (Character.isDigit(payload.charAt(e)) || payload.charAt(e) == '-')) e++;
+            return Long.parseLong(payload.substring(s, e));
+        } catch (Throwable t) { return 0; }
+    }
+
+    private boolean hasLoginToken() {
+        String t = token;
+        if (t == null || t.isEmpty()) return false;
+        long exp = expOf(t);
+        return exp <= 0 || (exp - System.currentTimeMillis() / 1000L) <= 2L * 24 * 3600;
+    }
+
+    private void captureTokenFromWebView() {
+        try {
+            Intent i = new Intent();
+            i.setClassName(TARGET_PACKAGE, "com.avatar.module.webview.InvisibleBrowserActivity");
+            i.putExtra("url", TASK_CENTER_URL);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION
+                    | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS | Intent.FLAG_ACTIVITY_NO_HISTORY);
+            context.startActivity(i);
+            Logs.log("Token", "已启动 InvisibleBrowserActivity 捕获 Bridge token");
+        } catch (Throwable t) {
+            Logs.log("Token", "启动 InvisibleBrowserActivity 失败: " + t);
+        }
+    }
+
+    // ---------------- commands ----------------
+
+    private void installCommandReceiver() {
+        try {
+            BroadcastReceiver receiver = new BroadcastReceiver() {
+                @Override public void onReceive(Context c, Intent intent) {
+                    if (intent == null || !ACTION_COMMAND.equals(intent.getAction())) return;
+                    String cmd = intent.getStringExtra("cmd");
+                    Logs.log("Cmd", "收到: " + cmd);
+                    if ("sign_now".equals(cmd)) {
+                        io.execute(AppRuntime.this::runSignIn);
+                    } else if ("set_enabled".equals(cmd)) {
+                        boolean enabled = intent.getBooleanExtra("enabled", true);
+                        prefs.edit().putBoolean("enabled", enabled).apply();
+                        if (enabled) scheduleNextAlarm(); else cancelAlarm();
+                        Logs.log("Cmd", "自动签到服务: " + (enabled ? "开启" : "关闭"));
+                        sendStatus();
+                    } else if ("request_status".equals(cmd)) {
+                        sendStatus();
+                    } else if ("set_schedule".equals(cmd)) {
+                        int h = intent.getIntExtra("hour", 9);
+                        int m = intent.getIntExtra("minute", 0);
+                        prefs.edit().putInt("hour", h).putInt("minute", m).apply();
+                        scheduleNextAlarm();
+                        sendStatus();
+                    } else if ("clear_log".equals(cmd)) {
+                        Logs.clear();
+                        sendStatus();
+                    }
+                }
+            };
+            IntentFilter filter = new IntentFilter(ACTION_COMMAND);
+            if (Build.VERSION.SDK_INT >= 33) {
+                context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
+            } else {
+                context.registerReceiver(receiver, filter);
+            }
+            Logs.log("Runtime", "命令接收器已注册");
+        } catch (Throwable t) {
+            Logs.log("Runtime", "注册命令接收器失败: " + t);
+        }
+    }
+
+    private void installAlarmReceiverHook() {
+        try {
+            Class<?> cls = XposedHelpers.findClass(APP_ALARM_RECEIVER, cl);
+            XposedHelpers.findAndHookMethod(cls, "onReceive", Context.class, Intent.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    Intent intent = (Intent) param.args[1];
+                    if (intent == null || !ACTION_INTERNAL_ALARM.equals(intent.getAction())) return;
+                    Logs.log("Alarm", "内部闹钟触发（无 root）");
+                    BroadcastReceiver.PendingResult pending = null;
+                    try { pending = ((BroadcastReceiver) param.thisObject).goAsync(); } catch (Throwable ignored) {}
+                    final BroadcastReceiver.PendingResult fin = pending;
+                    io.execute(() -> {
+                        try {
+                            runSignIn();
+                        } finally {
+                            if (fin != null) { try { fin.finish(); } catch (Throwable ignored) {} }
+                        }
+                    });
+                }
+            });
+            Logs.log("Alarm", "AlarmReceiver hook installed");
+        } catch (Throwable t) {
+            Logs.log("Alarm", "AlarmReceiver hook failed: " + t);
+        }
+    }
+
+    private void scheduleNextAlarm() {
+        if (!isEnabled()) { cancelAlarm(); return; }
+        try {
+            AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+            if (am == null) { Logs.log("Alarm", "AlarmManager null"); return; }
+            Intent intent = new Intent();
+            intent.setClassName(TARGET_PACKAGE, APP_ALARM_RECEIVER);
+            intent.setAction(ACTION_INTERNAL_ALARM);
+            intent.putExtra("autosign", true);
+            PendingIntent pi = PendingIntent.getBroadcast(context, 2001, intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            Calendar cal = Calendar.getInstance();
+            cal.set(Calendar.HOUR_OF_DAY, prefs.getInt("hour", 9));
+            cal.set(Calendar.MINUTE, prefs.getInt("minute", 0));
+            cal.set(Calendar.SECOND, 0);
+            cal.set(Calendar.MILLISECOND, 0);
+            if (cal.getTimeInMillis() <= System.currentTimeMillis()) cal.add(Calendar.DAY_OF_YEAR, 1);
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.getTimeInMillis(), pi);
+            Logs.log("Alarm", "下次无感签到: " + new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(cal.getTime()));
+        } catch (Throwable t) {
+            Logs.log("Alarm", "调度失败: " + t);
+        }
+    }
+
+    // ---------------- sign in ----------------
+
+    private void runSignIn() {
+        if (!isEnabled()) { Logs.log("Sign", "自动签到已关闭"); return; }
+        if (!running.compareAndSet(false, true)) { Logs.log("Sign", "已有任务在执行"); return; }
+        PowerManager.WakeLock wl = null;
+        try {
+            Logs.log("Sign", "========== 开始无感签到 ==========");
+            if (!hasLoginToken()) {
+                Logs.log("Sign", "loginToken 缺失/非登录态，启动 InvisibleBrowserActivity 捕获 Bridge token");
+                captureTokenFromWebView();
+                long deadline = System.currentTimeMillis() + 20000L;
+                while (!hasLoginToken() && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(500L);
+                }
+            }
+            if (!hasLoginToken()) {
+                fail("未捕获到 loginToken（请先打开阿维塔 App 并登录）");
+                return;
+            }
+            try {
+                PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AvatrAutoSign:run");
+                    wl.acquire(120000L);
+                }
+            } catch (Throwable ignored) {}
+
+            final String tok = token;
+            final CountDownLatch latch = new CountDownLatch(1);
+            final String[] out = new String[1];
+            main.post(() -> {
+                try {
+                    current = new HeadlessSignIn(context, tok, (ok, message, json) -> {
+                        out[0] = json;
+                        latch.countDown();
+                    });
+                    current.start();
+                } catch (Throwable t) {
+                    out[0] = "{\"ok\":false,\"message\":\"" + safe(t.getMessage()) + "\"}";
+                    latch.countDown();
+                }
+            });
+            if (!latch.await(80, TimeUnit.SECONDS)) {
+                Logs.log("Sign", "执行超时");
+                main.post(() -> { if (current != null) current.destroy(); });
+                fail("页面执行超时");
+                return;
+            }
+            handleResult(out[0]);
+        } catch (Throwable t) {
+            Logs.log("Sign", "异常: " + t);
+            fail("异常: " + t.getMessage());
+        } finally {
+            if (wl != null) { try { wl.release(); } catch (Throwable ignored) {} }
+            running.set(false);
+        }
+    }
+
+    private void handleResult(String json) {
+        try {
+            JSONObject o = new JSONObject(json == null ? "{}" : json);
+            boolean ok = o.optBoolean("ok", false);
+            String msg = o.optString("message", "");
+            JSONObject clock = o.optJSONObject("clock");
+            JSONObject reward = o.optJSONObject("reward");
+            JSONObject reward7 = o.optJSONObject("reward7");
+            JSONObject points = o.optJSONObject("points");
+            JSONObject info = o.optJSONObject("info");
+            SharedPreferences.Editor e = prefs.edit();
+            e.putLong("last_run_time", System.currentTimeMillis());
+            if (clock != null) e.putString("last_clock", clock.toString());
+            if (reward != null) e.putString("last_reward", reward.toString());
+            if (reward7 != null) e.putString("last_reward7", reward7.toString());
+            if (points != null) e.putString("last_points", points.toString());
+            if (info != null) e.putString("last_info", info.toString());
+            if (ok) {
+                e.putString("last_result", "success");
+                e.putString("last_message", msg);
+                e.putString("last_sign_date", today());
+            } else if (isSignedToday()) {
+                e.putString("last_result", "success");
+                e.putString("last_message", "今日已签到");
+                msg = "今日已签到（保留）";
+            } else {
+                e.putString("last_result", "failed");
+                e.putString("last_message", msg);
+            }
+            e.apply();
+            Logs.log("Sign", (ok ? "成功: " : "失败: ") + msg);
+            scheduleNextAlarm();
+            sendStatus();
+        } catch (Throwable t) {
+            fail("结果解析失败: " + t.getMessage());
+        }
+    }
+
+    private void fail(String msg) {
+        prefs.edit()
+                .putLong("last_run_time", System.currentTimeMillis())
+                .putString("last_result", "failed")
+                .putString("last_message", msg)
+                .apply();
+        Logs.log("Sign", "失败: " + msg);
+        scheduleNextAlarm();
+        sendStatus();
+    }
+
+    private void sendStatus() {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("connected", true);
+            o.put("enabled", isEnabled());
+            o.put("tokenCaptured", hasLoginToken());
+            o.put("loginTokenCaptured", hasLoginToken());
+            o.put("refreshTokenCaptured", refreshToken != null && !refreshToken.isEmpty());
+            o.put("tokenTime", tokenTime);
+            o.put("lastRunTime", prefs.getLong("last_run_time", 0L));
+            o.put("lastResult", prefs.getString("last_result", ""));
+            o.put("lastMessage", prefs.getString("last_message", ""));
+            o.put("lastSignDate", prefs.getString("last_sign_date", ""));
+            String lc = prefs.getString("last_clock", null);
+            if (lc != null) o.put("lastClock", new JSONObject(lc));
+            String lr = prefs.getString("last_reward", null);
+            if (lr != null) o.put("lastReward", new JSONObject(lr));
+            String lr7 = prefs.getString("last_reward7", null);
+            if (lr7 != null) o.put("lastReward7", new JSONObject(lr7));
+            String lp = prefs.getString("last_points", null);
+            if (lp != null) o.put("lastPoints", new JSONObject(lp));
+            String li = prefs.getString("last_info", null);
+            if (li != null) o.put("lastInfo", new JSONObject(li));
+            String payload = payloadOf(token);
+            o.put("phone", extractJson(payload, "PHONE"));
+            o.put("platform", extractJson(payload, "platform"));
+            o.put("tokenExp", expOf(token));
+            o.put("hour", prefs.getInt("hour", 9));
+            o.put("minute", prefs.getInt("minute", 0));
+            o.put("moduleVersion", "1.0.0");
+            Intent i = new Intent(ACTION_STATUS);
+            i.setPackage(MODULE_PACKAGE);
+            i.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+            i.putExtra("status", o.toString());
+            i.putExtra("log", Logs.dump());
+            context.sendBroadcast(i);
+        } catch (Throwable t) {
+            Logs.log("Runtime", "发送状态失败: " + t);
+        }
+    }
+
+    private void cancelAlarm() {
+        try {
+            AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+            if (am == null) return;
+            Intent intent = new Intent();
+            intent.setClassName(TARGET_PACKAGE, APP_ALARM_RECEIVER);
+            intent.setAction(ACTION_INTERNAL_ALARM);
+            PendingIntent pi = PendingIntent.getBroadcast(context, 2001, intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            am.cancel(pi);
+            Logs.log("Alarm", "已取消定时任务");
+        } catch (Throwable t) {
+            Logs.log("Alarm", "取消定时失败: " + t);
+        }
+    }
+
+    private boolean isEnabled() { return prefs.getBoolean("enabled", true); }
+    private boolean isSignedToday() { return today().equals(prefs.getString("last_sign_date", "")); }
+    private static String today() { return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date()); }
+    private static String safe(String s) { return s == null ? "" : s.replace("\\", "\\\\").replace("\"", "\\\""); }
+}
