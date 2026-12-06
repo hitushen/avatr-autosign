@@ -44,11 +44,11 @@
 
 APK 输出：`app/build/outputs/apk/debug/app-debug.apk`
 
-## 发布
+## 发布与更新
 
-- Release tag 格式：`VersionCode-VersionName`，例如 `4-1.0.3`
-- 推送 tag 后 GitHub Actions 自动构建并上传 APK
-- 提交到 LSPosed 模块仓库：<https://modules.lsposed.org/submission>
+- 推送 `v*` tag（如 `v1.0.3`）后，GitHub Actions 自动构建 APK 并上传到 [Releases](../../releases)
+- 更新方式：从 Releases 下载最新 APK 覆盖安装即可（模块在 LSPosed 中保持启用）
+- 说明：LSPosed 官方模块仓库要求「仓库名 = 包名」，本项目使用短仓库名 `avatr-autosign`，因此不走官方仓库分发，后续更新以 GitHub Releases 为准。
 
 ## 许可证
 
