@@ -49,6 +49,29 @@ public final class HeadlessSignIn {
       }
     } catch(e) { log('xhr patch error: ' + e); }
 
+    try {
+      if (!window.__autosignFetchPatched && window.fetch) {
+        window.__autosignFetchPatched = true;
+        var origFetch = window.fetch;
+        window.fetch = function(input, init) {
+          var url = (typeof input === 'string') ? input : ((input && input.url) || '');
+          var p = origFetch.apply(this, arguments);
+          if (url.indexOf('/api/v6/signIn/') >= 0) {
+            return p.then(function(res) {
+              try {
+                var clone = res.clone();
+                clone.text().then(function(t) {
+                  try { S.responses.push({url:url, status:res.status, response:(t||'').slice(0,3000)}); } catch(e) {}
+                });
+              } catch(e) {}
+              return res;
+            });
+          }
+          return p;
+        };
+      }
+    } catch(e) { log('fetch patch error: ' + e); }
+
     function isStore(o){
       return o && typeof o === "object" &&
         typeof o.handleClockFn === "function" &&
@@ -151,8 +174,16 @@ public final class HeadlessSignIn {
           risk = j.result && j.result.signInRiskResult ? j.result.signInRiskResult.riskDecisionCode : '';
         } catch(e) {}
       }
+      var infoNow = store.taskClockInfo || null;
+      var alreadyByInfo = !!(infoNow && (
+        (infoNow.todayPointValue || 0) > 0 ||
+        infoNow.todaySignIn === true ||
+        infoNow.isTodaySign === true ||
+        infoNow.todaySignInFlag === true
+      ));
       var success = code === CODE.SUCCESS || (code === null && queueHas(store, "CLOCK_REWARD"));
-      var already = code === CODE.ALREADY;
+      var already = code === CODE.ALREADY || alreadyByInfo;
+      log("already check: code=" + code + " alreadyByInfo=" + alreadyByInfo + " todayPointValue=" + (infoNow ? infoNow.todayPointValue : "n/a"));
       var review = (code === CODE.MIDDLE_RISK || code === CODE.HIGH_RISK) ? risk === 'Review' : queueHas(store, "MIDDLE_RISK");
       var reject = (code === CODE.MIDDLE_RISK || code === CODE.HIGH_RISK) ? risk === 'Reject' : queueHas(store, "HIGH_RISK");
       var clock = store.taskClockResult || null;

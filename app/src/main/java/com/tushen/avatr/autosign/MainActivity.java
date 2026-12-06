@@ -486,8 +486,13 @@ public class MainActivity extends Activity {
 
             String result = o.optString("lastResult", "");
             String msg = o.optString("lastMessage", "");
-            tvLastResult.setText(msg.isEmpty() ? "—" : msg);
-            tvLastResult.setTextColor("success".equals(result) ? GREEN_DARK : (result.isEmpty() ? TEXT : ORANGE));
+            if (today) {
+                tvLastResult.setText("今日已签到");
+                tvLastResult.setTextColor(GREEN_DARK);
+            } else {
+                tvLastResult.setText(msg.isEmpty() ? "—" : msg);
+                tvLastResult.setTextColor("success".equals(result) ? GREEN_DARK : (result.isEmpty() ? TEXT : ORANGE));
+            }
 
             long last = o.optLong("lastRunTime", 0L);
             tvLastRun.setText(last > 0 ? fmtTime(last) : "—");

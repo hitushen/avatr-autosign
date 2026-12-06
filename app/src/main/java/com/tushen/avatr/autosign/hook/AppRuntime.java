@@ -368,13 +368,13 @@ public final class AppRuntime {
             } else if (isSignedToday()) {
                 e.putString("last_result", "success");
                 e.putString("last_message", "今日已签到");
-                msg = "今日已签到（保留）";
+                msg = "今日已签到";
             } else {
                 e.putString("last_result", "failed");
                 e.putString("last_message", msg);
             }
             e.apply();
-            Logs.log("Sign", (ok ? "成功: " : "失败: ") + msg);
+            Logs.log("Sign", (ok ? "成功: " : (isSignedToday() ? "今日已签到: " : "失败: ")) + msg);
             scheduleNextAlarm();
             sendStatus();
         } catch (Throwable t) {
