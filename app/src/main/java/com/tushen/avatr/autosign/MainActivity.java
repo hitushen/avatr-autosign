@@ -1,11 +1,14 @@
 package com.tushen.avatr.autosign;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.TimePickerDialog;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
@@ -41,19 +44,7 @@ public class MainActivity extends Activity {
     private static final String TARGET_PACKAGE = "com.avatar.buyer.client";
     private static final String ACTION_COMMAND = "com.tushen.avatr.autosign.COMMAND";
 
-    private static final int BG = Color.rgb(7, 11, 20);
-    private static final int CARD = Color.rgb(15, 20, 32);
-    private static final int CARD_ALT = Color.rgb(21, 27, 43);
-    private static final int BORDER = Color.rgb(31, 41, 55);
-    private static final int TEXT = Color.rgb(248, 250, 252);
-    private static final int MUTED = Color.rgb(148, 163, 184);
-    private static final int GREEN = Color.rgb(34, 197, 94);
-    private static final int GREEN_BG = Color.rgb(18, 37, 26);
-    private static final int ON_ACCENT = Color.rgb(5, 46, 22);
-    private static final int AMBER = Color.rgb(245, 158, 11);
-    private static final int AMBER_BG = Color.rgb(42, 31, 10);
-    private static final int LOG_BG = Color.rgb(9, 14, 24);
-    private static final int LOG_TEXT = Color.rgb(134, 239, 172);
+    private int bg, card, cardAlt, border, text, muted, green, greenBg, onAccent, amber, amberBg, logBg, logText, rippleColor;
 
     private static final Typeface NORMAL = Typeface.create("sans-serif", Typeface.NORMAL);
     private static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
@@ -72,17 +63,58 @@ public class MainActivity extends Activity {
     private BroadcastReceiver receiver;
     private boolean binding;
 
+    private void applyPalette() {
+        int night = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        boolean dark = night == Configuration.UI_MODE_NIGHT_YES;
+        if (dark) {
+            bg = Color.rgb(7, 11, 20);
+            card = Color.rgb(15, 20, 32);
+            cardAlt = Color.rgb(21, 27, 43);
+            border = Color.rgb(31, 41, 55);
+            text = Color.rgb(248, 250, 252);
+            muted = Color.rgb(148, 163, 184);
+            green = Color.rgb(34, 197, 94);
+            greenBg = Color.rgb(18, 37, 26);
+            onAccent = Color.rgb(5, 46, 22);
+            amber = Color.rgb(245, 158, 11);
+            amberBg = Color.rgb(42, 31, 10);
+            logBg = Color.rgb(9, 14, 24);
+            logText = Color.rgb(134, 239, 172);
+            rippleColor = Color.argb(40, 255, 255, 255);
+        } else {
+            bg = Color.rgb(247, 247, 245);
+            card = Color.WHITE;
+            cardAlt = Color.rgb(241, 242, 244);
+            border = Color.rgb(226, 226, 221);
+            text = Color.rgb(17, 17, 17);
+            muted = Color.rgb(111, 111, 111);
+            green = Color.rgb(15, 159, 110);
+            greenBg = Color.rgb(232, 248, 240);
+            onAccent = Color.WHITE;
+            amber = Color.rgb(180, 83, 9);
+            amberBg = Color.rgb(254, 243, 199);
+            logBg = Color.rgb(17, 17, 17);
+            logText = Color.rgb(134, 239, 172);
+            rippleColor = Color.argb(34, 0, 0, 0);
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         instance = this;
+        applyPalette();
         if (Build.VERSION.SDK_INT >= 21) {
-            getWindow().setStatusBarColor(BG);
-            getWindow().setNavigationBarColor(BG);
+            getWindow().setStatusBarColor(bg);
+            getWindow().setNavigationBarColor(bg);
         }
         buildUi();
         loadSaved();
         registerStatusReceiver();
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 100);
+        }
         if (rootScroll != null) rootScroll.post(() -> rootScroll.scrollTo(0, 0));
         sendCommand("request_status", null);
     }
@@ -99,7 +131,7 @@ public class MainActivity extends Activity {
     private void buildUi() {
         ScrollView root = new ScrollView(this);
         rootScroll = root;
-        root.setBackgroundColor(BG);
+        root.setBackgroundColor(bg);
         root.setFillViewport(true);
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -114,7 +146,7 @@ public class MainActivity extends Activity {
         buildActions(page);
         buildLog(page);
 
-        TextView footer = text("v" + appVersion() + " · 数据来自本机账号", 10, MUTED, NORMAL);
+        TextView footer = text("v" + appVersion() + " · 数据来自本机账号", 10, muted, NORMAL);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(0, dp(16), 0, 0);
         page.addView(footer, matchWrap(0));
@@ -129,12 +161,12 @@ public class MainActivity extends Activity {
         top.setPadding(0, dp(4), 0, dp(12));
         page.addView(top, matchWrap(0));
 
-        TextView brand = text("阿维塔", 14, TEXT, BOLD);
+        TextView brand = text("阿维塔", 14, text, BOLD);
         brand.setLetterSpacing(0.16f);
         top.addView(brand);
         top.addView(new Space(this), weight(1, 0));
 
-        ImageView refresh = icon(R.drawable.ic_refresh, MUTED, 20);
+        ImageView refresh = icon(R.drawable.ic_refresh, muted, 20);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(dp(44), dp(44));
         refresh.setPadding(dp(12), dp(12), dp(12), dp(12));
         refresh.setOnClickListener(v -> {
@@ -143,9 +175,9 @@ public class MainActivity extends Activity {
         });
         top.addView(refresh, rlp);
 
-        tvStatusChip = text("未连接", 10, AMBER, BOLD);
+        tvStatusChip = text("未连接", 10, amber, BOLD);
         tvStatusChip.setPadding(dp(10), dp(5), dp(10), dp(5));
-        tvStatusChip.setBackground(pill(AMBER_BG));
+        tvStatusChip.setBackground(pill(amberBg));
         top.addView(tvStatusChip);
     }
 
@@ -158,7 +190,7 @@ public class MainActivity extends Activity {
         heroTop.setOrientation(LinearLayout.HORIZONTAL);
         heroTop.setGravity(Gravity.CENTER_VERTICAL);
         hero.addView(heroTop, matchWrap(14));
-        heroTop.addView(label("今日状态", MUTED), weight(1, 0));
+        heroTop.addView(label("今日状态", muted), weight(1, 0));
 
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -167,34 +199,34 @@ public class MainActivity extends Activity {
 
         heroIconBox = new LinearLayout(this);
         heroIconBox.setGravity(Gravity.CENTER);
-        heroIconBox.setBackground(pill(GREEN_BG, 15));
+        heroIconBox.setBackground(pill(greenBg, 15));
         LinearLayout.LayoutParams iblp = new LinearLayout.LayoutParams(dp(50), dp(50));
         iblp.rightMargin = dp(14);
-        ivHeroIcon = icon(R.drawable.ic_check, GREEN, 26);
+        ivHeroIcon = icon(R.drawable.ic_check, green, 26);
         heroIconBox.addView(ivHeroIcon);
         titleRow.addView(heroIconBox, iblp);
 
-        tvHeroTitle = text("今日已签到", 30, TEXT, BLACK);
+        tvHeroTitle = text("今日已签到", 30, text, BLACK);
         titleRow.addView(tvHeroTitle, weight(1, 0));
 
-        tvHeroSub = text("连续签到 — · 总 E 值 —", 13, MUTED, NORMAL);
+        tvHeroSub = text("连续签到 — · 总 E 值 —", 13, muted, NORMAL);
         hero.addView(tvHeroSub, matchWrap(16));
 
-        hero.addView(hair(BORDER), matchWrap(14));
+        hero.addView(hair(border), matchWrap(14));
 
         LinearLayout accountRow = new LinearLayout(this);
         accountRow.setOrientation(LinearLayout.HORIZONTAL);
         accountRow.setGravity(Gravity.CENTER_VERTICAL);
         hero.addView(accountRow, matchWrap(0));
 
-        ImageView uic = icon(R.drawable.ic_user, MUTED, 16);
+        ImageView uic = icon(R.drawable.ic_user, muted, 16);
         LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(dp(16), dp(16));
         ulp.rightMargin = dp(10);
         accountRow.addView(uic, ulp);
 
-        tvAccount = text("未获取账号", 14, TEXT, MEDIUM);
+        tvAccount = text("未获取账号", 14, text, MEDIUM);
         accountRow.addView(tvAccount, weight(1, 0));
-        tvAccountSub = text("ANDROID · 未获取", 11, MUTED, NORMAL);
+        tvAccountSub = text("ANDROID · 未获取", 11, muted, NORMAL);
         accountRow.addView(tvAccountSub);
     }
 
@@ -218,11 +250,11 @@ public class MainActivity extends Activity {
         LinearLayout card = card(20);
         card.setPadding(dp(16), dp(16), dp(16), dp(14));
         parent.addView(card, new LinearLayout.LayoutParams(0, dp(122), 1));
-        card.addView(label(labelText, MUTED));
-        TextView v = text(value, valueSp, TEXT, BLACK);
+        card.addView(label(labelText, muted));
+        TextView v = text(value, valueSp, text, BLACK);
         v.setPadding(0, dp(8), 0, 0);
         card.addView(v);
-        TextView s = text(sub, 10, MUTED, NORMAL);
+        TextView s = text(sub, 10, muted, NORMAL);
         s.setPadding(0, dp(2), 0, 0);
         card.addView(s);
         return v;
@@ -234,9 +266,9 @@ public class MainActivity extends Activity {
         page.addView(info, matchWrap(12));
 
         tvLastRun = infoRow(info, R.drawable.ic_calendar, "上次运行", "—");
-        info.addView(hair(BORDER), matchWrap(0));
+        info.addView(hair(border), matchWrap(0));
         tvLastResult = infoRow(info, R.drawable.ic_note, "上次结果", "—");
-        info.addView(hair(BORDER), matchWrap(0));
+        info.addView(hair(border), matchWrap(0));
         tvNextRun = infoRow(info, R.drawable.ic_clock, "下次定时", "—");
     }
 
@@ -247,13 +279,13 @@ public class MainActivity extends Activity {
         r.setPadding(0, dp(15), 0, dp(15));
         parent.addView(r, matchWrap(0));
 
-        ImageView ic = icon(iconRes, MUTED, 18);
+        ImageView ic = icon(iconRes, muted, 18);
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(18), dp(18));
         ilp.rightMargin = dp(12);
         r.addView(ic, ilp);
 
-        r.addView(text(labelText, 13, MUTED, NORMAL), weight(1, 0));
-        TextView v = text(value, 13, TEXT, MEDIUM);
+        r.addView(text(labelText, 13, muted, NORMAL), weight(1, 0));
+        TextView v = text(value, 13, text, MEDIUM);
         v.setGravity(Gravity.END);
         r.addView(v, weight(1, 0));
         return v;
@@ -272,8 +304,8 @@ public class MainActivity extends Activity {
         LinearLayout swText = new LinearLayout(this);
         swText.setOrientation(LinearLayout.VERTICAL);
         swRow.addView(swText, weight(1, 0));
-        swText.addView(text("自动签到服务", 15, TEXT, MEDIUM));
-        tvServiceStatus = text("运行中 · 每天 08:00", 11, GREEN, NORMAL);
+        swText.addView(text("自动签到服务", 15, text, MEDIUM));
+        tvServiceStatus = text("运行中 · 每天 08:00", 11, green, NORMAL);
         tvServiceStatus.setPadding(0, dp(3), 0, 0);
         swText.addView(tvServiceStatus);
 
@@ -287,21 +319,21 @@ public class MainActivity extends Activity {
                 tvServiceStatus.setText(checked
                         ? "运行中 · 每天 " + String.format(Locale.US, "%02d:%02d", Prefs.hour(this), Prefs.minute(this))
                         : "已暂停 · 不会自动签到");
-                tvServiceStatus.setTextColor(checked ? GREEN : AMBER);
+                tvServiceStatus.setTextColor(checked ? green : amber);
             }
             toast(checked ? "已开启自动签到服务" : "已暂停自动签到服务");
         });
         swRow.addView(switchEnabled);
 
-        service.addView(hair(BORDER), matchWrap(0));
+        service.addView(hair(border), matchWrap(0));
 
         LinearLayout timeRow = new LinearLayout(this);
         timeRow.setOrientation(LinearLayout.HORIZONTAL);
         timeRow.setGravity(Gravity.CENTER_VERTICAL);
         timeRow.setPadding(0, dp(6), 0, dp(8));
         service.addView(timeRow, matchWrap(0));
-        timeRow.addView(text("每天签到时间", 14, MUTED, NORMAL), weight(1, 0));
-        tvTime = text("08:00", 14, GREEN, BOLD);
+        timeRow.addView(text("每天签到时间", 14, muted, NORMAL), weight(1, 0));
+        tvTime = text("08:00", 14, green, BOLD);
         tvTime.setPaintFlags(tvTime.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
         tvTime.setPadding(dp(4), dp(12), dp(4), dp(12));
         tvTime.setOnClickListener(v -> onTimeClick());
@@ -313,13 +345,13 @@ public class MainActivity extends Activity {
         actions.setOrientation(LinearLayout.HORIZONTAL);
         page.addView(actions, matchWrap(12));
 
-        Button sign = rippleButton("立即签到", GREEN, ON_ACCENT, 16, 0);
+        Button sign = rippleButton("立即签到", green, onAccent, 16, 0);
         sign.setOnClickListener(v -> onSignNow());
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, dp(54), 1.4f);
         slp.rightMargin = dp(10);
         actions.addView(sign, slp);
 
-        Button open = rippleButton("打开阿维塔", CARD_ALT, TEXT, 16, BORDER);
+        Button open = rippleButton("打开阿维塔", cardAlt, text, 16, border);
         open.setOnClickListener(v -> openApp());
         actions.addView(open, new LinearLayout.LayoutParams(0, dp(54), 1f));
     }
@@ -330,8 +362,8 @@ public class MainActivity extends Activity {
         logHeader.setGravity(Gravity.CENTER_VERTICAL);
         logHeader.setPadding(dp(2), dp(6), 0, dp(8));
         page.addView(logHeader, matchWrap(6));
-        logHeader.addView(label("运行日志", MUTED), weight(1, 0));
-        TextView clear = text("清空", 11, GREEN, MEDIUM);
+        logHeader.addView(label("运行日志", muted), weight(1, 0));
+        TextView clear = text("清空", 11, green, MEDIUM);
         clear.setPadding(dp(8), dp(8), 0, dp(8));
         clear.setOnClickListener(v -> sendCommand("clear_log", null));
         logHeader.addView(clear);
@@ -340,9 +372,9 @@ public class MainActivity extends Activity {
         logScroll.setVerticalScrollBarEnabled(true);
         logScroll.setOverScrollMode(View.OVER_SCROLL_ALWAYS);
         logScroll.setNestedScrollingEnabled(true);
-        logScroll.setBackground(round(LOG_BG, 18));
+        logScroll.setBackground(round(logBg, 18));
         logScroll.setClipToOutline(true);
-        logView = text("等待连接…", 10.5f, LOG_TEXT, NORMAL);
+        logView = text("等待连接…", 10.5f, logText, NORMAL);
         logView.setTypeface(Typeface.MONOSPACE);
         logView.setTextIsSelectable(false);
         logView.setLineSpacing(0f, 1.18f);
@@ -411,9 +443,9 @@ public class MainActivity extends Activity {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable d = new GradientDrawable();
-        d.setColor(CARD);
+        d.setColor(card);
         d.setCornerRadius(dp(radiusDp));
-        d.setStroke(dp(1), BORDER);
+        d.setStroke(dp(1), border);
         c.setBackground(d);
         return c;
     }
@@ -430,7 +462,7 @@ public class MainActivity extends Activity {
         GradientDrawable content = round(bg, radiusDp);
         if (strokeColor != 0) content.setStroke(dp(1), strokeColor);
         RippleDrawable ripple = new RippleDrawable(
-                ColorStateList.valueOf(Color.argb(40, 255, 255, 255)), content, null);
+                ColorStateList.valueOf(rippleColor), content, null);
         b.setBackground(ripple);
         return b;
     }
@@ -480,20 +512,20 @@ public class MainActivity extends Activity {
     private void applyStatus(String json) {
         if (json == null || json.isEmpty()) {
             tvStatusChip.setText("未连接");
-            tvStatusChip.setTextColor(AMBER);
-            tvStatusChip.setBackground(pill(AMBER_BG));
+            tvStatusChip.setTextColor(amber);
+            tvStatusChip.setBackground(pill(amberBg));
             tvHeroTitle.setText("今日未签到");
             ivHeroIcon.setImageResource(R.drawable.ic_circle);
-            ivHeroIcon.setColorFilter(AMBER);
-            heroIconBox.setBackground(pill(AMBER_BG, 15));
+            ivHeroIcon.setColorFilter(amber);
+            heroIconBox.setBackground(pill(amberBg, 15));
             return;
         }
         try {
             JSONObject o = new JSONObject(json);
             boolean connected = o.optBoolean("connected", false);
             tvStatusChip.setText(connected ? "运行中" : "未连接");
-            tvStatusChip.setTextColor(connected ? GREEN : AMBER);
-            tvStatusChip.setBackground(pill(connected ? GREEN_BG : AMBER_BG));
+            tvStatusChip.setTextColor(connected ? green : amber);
+            tvStatusChip.setBackground(pill(connected ? greenBg : amberBg));
 
             boolean enabled = o.optBoolean("enabled", true);
             binding = true;
@@ -502,7 +534,7 @@ public class MainActivity extends Activity {
 
             String nextTime = String.format(Locale.US, "%02d:%02d", o.optInt("hour", 8), o.optInt("minute", 0));
             tvServiceStatus.setText(enabled ? "运行中 · 每天 " + nextTime : "已暂停 · 不会自动签到");
-            tvServiceStatus.setTextColor(enabled ? GREEN : AMBER);
+            tvServiceStatus.setTextColor(enabled ? green : amber);
 
             String phone = o.optString("phone", "");
             String platform = o.optString("platform", "");
@@ -515,8 +547,8 @@ public class MainActivity extends Activity {
             boolean today = today().equals(o.optString("lastSignDate", ""));
             tvHeroTitle.setText(today ? "今日已签到" : "今日未签到");
             ivHeroIcon.setImageResource(today ? R.drawable.ic_check : R.drawable.ic_circle);
-            ivHeroIcon.setColorFilter(today ? GREEN : AMBER);
-            heroIconBox.setBackground(pill(today ? GREEN_BG : AMBER_BG, 15));
+            ivHeroIcon.setColorFilter(today ? green : amber);
+            heroIconBox.setBackground(pill(today ? greenBg : amberBg, 15));
 
             JSONObject info = o.optJSONObject("lastInfo");
             JSONObject clock = o.optJSONObject("lastClock");
@@ -541,10 +573,10 @@ public class MainActivity extends Activity {
             String msg = o.optString("lastMessage", "");
             if (today) {
                 tvLastResult.setText("今日已签到");
-                tvLastResult.setTextColor(GREEN);
+                tvLastResult.setTextColor(green);
             } else {
                 tvLastResult.setText(msg.isEmpty() ? "—" : msg);
-                tvLastResult.setTextColor("success".equals(result) ? GREEN : (result.isEmpty() ? TEXT : AMBER));
+                tvLastResult.setTextColor("success".equals(result) ? green : (result.isEmpty() ? text : amber));
             }
             long last = o.optLong("lastRunTime", 0L);
             tvLastRun.setText(last > 0 ? fmtTime(last) : "—");
@@ -556,7 +588,7 @@ public class MainActivity extends Activity {
             }
         } catch (Exception e) {
             tvStatusChip.setText("状态异常");
-            tvStatusChip.setTextColor(AMBER);
+            tvStatusChip.setTextColor(amber);
         }
     }
 

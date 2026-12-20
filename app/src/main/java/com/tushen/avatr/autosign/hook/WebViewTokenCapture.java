@@ -76,6 +76,7 @@ public final class WebViewTokenCapture {
                     }
                     Logs.log("Token", "WebView UA: isLogin=" + isLogin + " ver=" + ver
                             + " tokenLen=" + token.length());
+                    if (ua.contains("Avatar(")) runtime.onDeviceHeader("user-agent", ua);
                     if (!token.isEmpty()) runtime.onLoginToken(token, "webview-ua");
                 } catch (Throwable t) {
                     Logs.log("Token", "WebView UA 解析失败: " + t);

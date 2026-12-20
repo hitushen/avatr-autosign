@@ -83,6 +83,23 @@ public final class TokenCapture {
                     checkArgs(param, runtime);
                 }
             });
+            XposedBridge.hookAllMethods(b, "build", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    Object req = param.getResult();
+                    if (req == null) return;
+                    try {
+                        Object headers = XposedHelpers.callMethod(req, "headers");
+                        int size = (Integer) XposedHelpers.callMethod(headers, "size");
+                        for (int i = 0; i < size; i++) {
+                            String n = (String) XposedHelpers.callMethod(headers, "name", i);
+                            String v = (String) XposedHelpers.callMethod(headers, "value", i);
+                            if ("login-token".equalsIgnoreCase(n)) check("login-token", v, runtime);
+                            else runtime.onDeviceHeader(n, v);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            });
             Logs.log("Token", "OkHttp hook installed");
         } catch (Throwable t) {
             Logs.log("Token", "OkHttp hook skipped: " + t.getMessage());
@@ -91,9 +108,14 @@ public final class TokenCapture {
 
     private static void checkArgs(XC_MethodHook.MethodHookParam param, AppRuntime runtime) {
         if (param.args.length < 2) return;
-        if (!"login-token".equalsIgnoreCase(String.valueOf(param.args[0]))) return;
+        String name = String.valueOf(param.args[0]);
         Object v = param.args[1];
-        if (v instanceof String) check("login-token", (String) v, runtime);
+        if (!(v instanceof String)) return;
+        if ("login-token".equalsIgnoreCase(name)) {
+            check("login-token", (String) v, runtime);
+        } else {
+            runtime.onDeviceHeader(name, (String) v);
+        }
     }
 
     private static void check(String key, String value, AppRuntime runtime) {

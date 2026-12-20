@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.provider.Settings;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
@@ -19,7 +20,9 @@ import org.json.JSONObject;
 import java.text.SimpleDateFormat;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -66,6 +69,10 @@ public final class AppRuntime {
         this.token = prefs.getString("token", "");
         this.refreshToken = prefs.getString("refresh_token", "");
         this.tokenTime = prefs.getLong("token_time", 0L);
+        if (!this.token.isEmpty() && prefs.getString("last_phone", "").isEmpty()) {
+            String phone = claimOf(this.token, "PHONE");
+            if (!phone.isEmpty()) prefs.edit().putString("last_phone", phone).apply();
+        }
     }
 
     public void start() {
@@ -105,10 +112,12 @@ public final class AppRuntime {
         boolean longLived = exp > 0 && (exp - now) > 2L * 24 * 3600;
         String k = key == null ? "" : key.toLowerCase(Locale.ROOT);
         if (k.contains("refresh") || (!k.contains("login") && longLived)) {
+            String phone = claimOf(jwt, "PHONE");
+            storeRefreshToken(phone, jwt);
             if (!jwt.equals(refreshToken)) {
                 refreshToken = jwt;
                 prefs.edit().putString("refresh_token", jwt).apply();
-                Logs.log("Token", "refreshToken (len=" + jwt.length() + ", exp=" + exp + ")");
+                Logs.log("Token", "refreshToken (phone=" + phone + ", exp=" + exp + ")");
             }
             return;
         }
@@ -141,8 +150,12 @@ public final class AppRuntime {
         }
         token = jwt;
         tokenTime = System.currentTimeMillis();
-        prefs.edit().putString("token", jwt).putLong("token_time", tokenTime).apply();
-        Logs.log("Token", "loginToken from " + source + " (len=" + jwt.length() + ", exp=" + newExp + ")");
+        String phone = claimOf(jwt, "PHONE");
+        SharedPreferences.Editor pe = prefs.edit();
+        pe.putString("token", jwt).putLong("token_time", tokenTime);
+        if (!phone.isEmpty()) pe.putString("last_phone", phone);
+        pe.apply();
+        Logs.log("Token", "loginToken from " + source + " (phone=" + phone + ", exp=" + newExp + ")");
     }
 
     private static String extractJson(String json, String key) {
@@ -202,6 +215,181 @@ public final class AppRuntime {
             Logs.log("Token", "已启动 InvisibleBrowserActivity 捕获 Bridge token");
         } catch (Throwable t) {
             Logs.log("Token", "启动 InvisibleBrowserActivity 失败: " + t);
+        }
+    }
+
+    // ---------------- device / refresh ----------------
+
+    public void onDeviceHeader(String name, String value) {
+        if (name == null || value == null || value.isEmpty()) return;
+        String n = name.toLowerCase(Locale.ROOT);
+        if (!isDeviceHeader(n)) return;
+        if ("user-agent".equals(n) && value.toLowerCase(Locale.ROOT).startsWith("okhttp/")) return;
+        try {
+            JSONObject j = new JSONObject(prefs.getString("device_headers", "{}"));
+            if (!value.equals(j.optString(n, ""))) {
+                j.put(n, value);
+                prefs.edit().putString("device_headers", j.toString()).apply();
+                Logs.log("Header", n + " captured");
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static boolean isDeviceHeader(String n) {
+        switch (n) {
+            case "os": case "system_version": case "application": case "device-number":
+            case "app-version": case "channel": case "phone-model": case "sm-risk-black-box":
+            case "user-agent":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private JSONObject deviceHeaders() {
+        try {
+            return new JSONObject(prefs.getString("device_headers", "{}"));
+        } catch (Throwable t) {
+            return new JSONObject();
+        }
+    }
+
+    private String opt(JSONObject o, String key, String def) {
+        String v = o.optString(key, "");
+        return v.isEmpty() ? def : v;
+    }
+
+    private String deviceId() {
+        String v = deviceHeaders().optString("device-number", "");
+        if (!v.isEmpty()) return v;
+        return prefs.getString("device_id", "");
+    }
+
+    private String appVersion() {
+        try {
+            return context.getPackageManager().getPackageInfo(TARGET_PACKAGE, 0).versionName;
+        } catch (Throwable t) {
+            return "4.9.2";
+        }
+    }
+
+    private String androidId() {
+        try {
+            return Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID);
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private String defaultUserAgent() {
+        return "Avatar(SYSTEM_VERSION=" + Build.VERSION.RELEASE
+                + ";APPLICATION=AVATR_APP;OS=android;CHANNEL=0;Accept=application/json"
+                + ";PHONE-MODEL=" + Build.MODEL + ";APP-VERSION=" + appVersion()
+                + ";Content-Type=application/json;)";
+    }
+
+    private Map<String, String> buildApiHeaders() {
+        JSONObject dh = deviceHeaders();
+        Map<String, String> map = new LinkedHashMap<>();
+        map.put("Login-Token", token == null ? "" : token);
+        map.put("Os", opt(dh, "os", "android"));
+        map.put("System_version", opt(dh, "system_version", Build.VERSION.RELEASE));
+        map.put("Application", opt(dh, "application", "AVATR_APP"));
+        map.put("Device-Number", opt(dh, "device-number", androidId()));
+        map.put("App-Version", opt(dh, "app-version", appVersion()));
+        map.put("Channel", opt(dh, "channel", "0"));
+        map.put("Phone-Model", opt(dh, "phone-model", Build.MODEL));
+        map.put("Sm-Risk-Black-Box", opt(dh, "sm-risk-black-box", ""));
+        String ua = opt(dh, "user-agent", "");
+        if (ua.isEmpty() || ua.toLowerCase(Locale.ROOT).startsWith("okhttp/")) ua = defaultUserAgent();
+        map.put("User-Agent", ua);
+        return map;
+    }
+
+    private String claimOf(String jwt, String key) {
+        return extractJson(payloadOf(jwt), key);
+    }
+
+    private String refreshTokenFor(String phone) {
+        if (phone == null || phone.isEmpty()) return "";
+        try {
+            JSONObject j = new JSONObject(prefs.getString("refresh_tokens", "{}"));
+            return j.optString(phone, "");
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private void storeRefreshToken(String phone, String jwt) {
+        if (phone == null || phone.isEmpty() || jwt == null || jwt.isEmpty()) return;
+        try {
+            JSONObject j = new JSONObject(prefs.getString("refresh_tokens", "{}"));
+            j.put(phone, jwt);
+            prefs.edit().putString("refresh_tokens", j.toString()).apply();
+        } catch (Throwable ignored) {}
+    }
+
+    private void tryTokenRefresh() {
+        try {
+            String phone = prefs.getString("last_phone", "");
+            if (phone.isEmpty()) {
+                Logs.log("Token", "无当前账号手机号，跳过续期");
+                return;
+            }
+            String refresh = refreshTokenFor(phone);
+            String deviceId = deviceId();
+            if (refresh.isEmpty() || deviceId.isEmpty()) {
+                Logs.log("Token", "续期条件不足: refresh=" + !refresh.isEmpty()
+                        + ", deviceId=" + !deviceId.isEmpty());
+                return;
+            }
+            Logs.log("Token", "尝试 refreshToken 续期 (phone=" + phone + ")");
+            String resp = AvatrApi.refreshToken(refresh, deviceId, buildApiHeaders());
+            JSONObject o = new JSONObject(resp);
+            int code = o.optInt("code", -1);
+            if (code == 0) {
+                JSONObject result = o.optJSONObject("result");
+                if (result != null) {
+                    String newLogin = result.optString("loginToken", "");
+                    String newRefresh = result.optString("refreshToken", "");
+                    String newDevice = result.optString("deviceId", "");
+                    if (!newLogin.isEmpty()) setLoginToken(newLogin, "getNewToken");
+                    if (!newRefresh.isEmpty()) {
+                        String newPhone = claimOf(newLogin, "PHONE");
+                        storeRefreshToken(newPhone.isEmpty() ? phone : newPhone, newRefresh);
+                    }
+                    if (!newDevice.isEmpty()) prefs.edit().putString("device_id", newDevice).apply();
+                    Logs.log("Token", "续期成功 code=0");
+                }
+            } else {
+                Logs.log("Token", "续期失败 code=" + code + " msg=" + o.optString("message", ""));
+            }
+        } catch (Throwable t) {
+            Logs.log("Token", "续期异常: " + t);
+        }
+    }
+
+    private boolean shouldRetry(String json) {
+        if (json == null) return true;
+        try {
+            JSONObject o = new JSONObject(json);
+            if (o.optBoolean("ok", false)) return false;
+            if (o.optBoolean("review", false) || o.optBoolean("reject", false)) return false;
+            if (o.optBoolean("already", false)) return false;
+            String msg = o.optString("message", "");
+            return msg.contains("超时") || msg.contains("网络") || msg.contains("创建失败")
+                    || msg.contains("未就绪") || msg.contains("签到失败") || msg.isEmpty();
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    private String messageOf(String json) {
+        if (json == null) return "";
+        try {
+            return new JSONObject(json).optString("message", "");
+        } catch (Throwable t) {
+            return "";
         }
     }
 
@@ -292,8 +480,23 @@ public final class AppRuntime {
             cal.set(Calendar.SECOND, 0);
             cal.set(Calendar.MILLISECOND, 0);
             if (cal.getTimeInMillis() <= System.currentTimeMillis()) cal.add(Calendar.DAY_OF_YEAR, 1);
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.getTimeInMillis(), pi);
-            Logs.log("Alarm", "下次无感签到: " + new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(cal.getTime()));
+            long trigger = cal.getTimeInMillis();
+            boolean exact = false;
+            if (Build.VERSION.SDK_INT >= 31) {
+                try { exact = am.canScheduleExactAlarms(); } catch (Throwable ignored) {}
+            }
+            if (exact) {
+                try {
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, trigger, pi);
+                    Logs.log("Alarm", "使用精确闹钟: " + new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(cal.getTime()));
+                } catch (SecurityException se) {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, trigger, pi);
+                    Logs.log("Alarm", "精确闹钟被拒绝，回退窗口闹钟");
+                }
+            } else {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, trigger, pi);
+                Logs.log("Alarm", "精确闹钟未授权，使用窗口闹钟: " + new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(cal.getTime()));
+            }
         } catch (Throwable t) {
             Logs.log("Alarm", "调度失败: " + t);
         }
@@ -308,47 +511,68 @@ public final class AppRuntime {
         try {
             Logs.log("Sign", "========== 开始无感签到 ==========");
             if (!hasLoginToken()) {
-                Logs.log("Sign", "loginToken 缺失/非登录态，启动 InvisibleBrowserActivity 捕获 Bridge token");
+                Logs.log("Sign", "loginToken 缺失/过期，尝试捕获或续期");
                 captureTokenFromWebView();
-                long deadline = System.currentTimeMillis() + 20000L;
+                long deadline = System.currentTimeMillis() + 15000L;
                 while (!hasLoginToken() && System.currentTimeMillis() < deadline) {
                     Thread.sleep(500L);
                 }
+                if (!hasLoginToken()) tryTokenRefresh();
             }
             if (!hasLoginToken()) {
-                fail("未捕获到 loginToken（请先打开阿维塔 App 并登录）");
+                fail("登录态失效，请打开阿维塔 App 刷新登录");
                 return;
             }
             try {
                 PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
                 if (pm != null) {
                     wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AvatrAutoSign:run");
-                    wl.acquire(120000L);
+                    wl.acquire(300000L);
                 }
             } catch (Throwable ignored) {}
 
-            final String tok = token;
-            final CountDownLatch latch = new CountDownLatch(1);
-            final String[] out = new String[1];
-            main.post(() -> {
-                try {
-                    current = new HeadlessSignIn(context, tok, (ok, message, json) -> {
-                        out[0] = json;
-                        latch.countDown();
-                    });
-                    current.start();
-                } catch (Throwable t) {
-                    out[0] = "{\"ok\":false,\"message\":\"" + safe(t.getMessage()) + "\"}";
-                    latch.countDown();
+            String lastJson = null;
+            int maxAttempts = 3;
+            for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+                if (!hasLoginToken()) {
+                    Logs.log("Sign", "token 失效，重试续期");
+                    tryTokenRefresh();
+                    if (!hasLoginToken()) break;
                 }
-            });
-            if (!latch.await(80, TimeUnit.SECONDS)) {
-                Logs.log("Sign", "执行超时");
-                main.post(() -> { if (current != null) current.destroy(); });
-                fail("页面执行超时");
-                return;
+                final String tok = token;
+                final CountDownLatch latch = new CountDownLatch(1);
+                final String[] out = new String[1];
+                main.post(() -> {
+                    try {
+                        current = new HeadlessSignIn(context, tok, (ok, message, json) -> {
+                            out[0] = json;
+                            latch.countDown();
+                        });
+                        current.start();
+                    } catch (Throwable t) {
+                        out[0] = "{\"ok\":false,\"message\":\"" + safe(t.getMessage()) + "\"}";
+                        latch.countDown();
+                    }
+                });
+                boolean completed = latch.await(85, TimeUnit.SECONDS);
+                if (!completed) {
+                    Logs.log("Sign", "第 " + attempt + " 次执行超时");
+                    final HeadlessSignIn c = current;
+                    if (c != null) main.post(c::destroy);
+                    lastJson = "{\"ok\":false,\"message\":\"页面执行超时\"}";
+                } else {
+                    lastJson = out[0];
+                }
+                if (!shouldRetry(lastJson)) break;
+                if (attempt < maxAttempts) {
+                    long backoff = attempt == 1 ? 5000L : 15000L;
+                    Logs.log("Sign", "第 " + attempt + " 次失败，" + (backoff / 1000) + "s 后重试: " + messageOf(lastJson));
+                    Thread.sleep(backoff);
+                } else {
+                    Logs.log("Sign", "达到最大重试次数: " + messageOf(lastJson));
+                }
             }
-            handleResult(out[0]);
+            handleResult(lastJson);
         } catch (Throwable t) {
             Logs.log("Sign", "异常: " + t);
             fail("异常: " + t.getMessage());
@@ -368,7 +592,9 @@ public final class AppRuntime {
             JSONObject reward7 = o.optJSONObject("reward7");
             JSONObject points = o.optJSONObject("points");
             JSONObject info = o.optJSONObject("info");
+            String bundle = o.optString("bundle", "");
             SharedPreferences.Editor e = prefs.edit();
+            if (!bundle.isEmpty()) e.putString("last_bundle", bundle);
             e.putLong("last_run_time", System.currentTimeMillis());
             if (clock != null) e.putString("last_clock", clock.toString());
             if (reward != null) e.putString("last_reward", reward.toString());
@@ -432,6 +658,9 @@ public final class AppRuntime {
             if (li != null) o.put("lastInfo", new JSONObject(li));
             String payload = payloadOf(token);
             o.put("phone", extractJson(payload, "PHONE"));
+            o.put("lastPhone", prefs.getString("last_phone", ""));
+            o.put("bundle", prefs.getString("last_bundle", ""));
+            o.put("refreshReady", !refreshTokenFor(prefs.getString("last_phone", "")).isEmpty());
             o.put("platform", extractJson(payload, "platform"));
             o.put("tokenExp", expOf(token));
             o.put("hour", prefs.getInt("hour", 9));

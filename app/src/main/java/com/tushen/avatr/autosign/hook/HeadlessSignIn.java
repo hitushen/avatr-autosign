@@ -25,6 +25,8 @@ public final class HeadlessSignIn {
     window.__avatrAutosign = { started: Date.now(), result: null, log: [], responses: [] };
     var S = window.__avatrAutosign;
     var CODE = { SUCCESS: 0, ALREADY: 10402, MIDDLE_RISK: 901018, HIGH_RISK: 110000 };
+    var bundle = "";
+    try { var bs = document.querySelector('script[type="module"]'); if (bs && bs.src) bundle = bs.src; } catch(e) {}
     function log(m){ try{ S.log.push(String(m)); }catch(e){} }
 
     try {
@@ -146,9 +148,47 @@ public final class HeadlessSignIn {
       }
       return null;
     }
+    function waitResponses(minCount, timeoutMs){
+      return new Promise(function(resolve){
+        var start = Date.now();
+        var iv = setInterval(function(){
+          var rs = S.responses || [];
+          if (rs.length >= minCount || Date.now() - start > timeoutMs) { clearInterval(iv); resolve(rs); }
+        }, 300);
+      });
+    }
+    function parseSignResponse(){
+      var resp = signResponse();
+      var out = { code:null, msg:'', risk:'' };
+      if (resp) {
+        try {
+          var j = JSON.parse(resp.response);
+          out.code = j.code; out.msg = j.message || '';
+          out.risk = j.result && j.result.signInRiskResult ? j.result.signInRiskResult.riskDecisionCode : '';
+        } catch(e) {}
+      }
+      return out;
+    }
     async function main(){
       var store = findStore();
-      if (!store) { S.result = { ok:false, message:"store not found", time:Date.now() }; return; }
+      if (!store) {
+        log("store not found, fallback click");
+        var clicked = clickByText(["签到","立即签到","今日签到","点击签到"]);
+        if (!clicked) {
+          S.result = { ok:false, message:"store not found and no sign-in button", fallback:true, bundle:bundle, time:Date.now() };
+          return;
+        }
+        await waitResponses(1, 30000);
+        var pr = parseSignResponse();
+        var ok0 = pr.code === CODE.SUCCESS || pr.code === CODE.ALREADY;
+        S.result = {
+          ok: ok0, already: pr.code === CODE.ALREADY, success: pr.code === CODE.SUCCESS,
+          message: ok0 ? (pr.code === CODE.ALREADY ? "今日已签到" : "签到成功")
+                       : ("签到失败" + (pr.code != null ? " [code=" + pr.code + "]" : "") + (pr.msg ? ": " + pr.msg : "")),
+          fallback:true, bundle:bundle, code:pr.code, msg:pr.msg, risk:pr.risk, time:Date.now()
+        };
+        return;
+      }
 
       log("waiting page data");
       for (var w=0; w<20; w++) {
@@ -186,6 +226,20 @@ public final class HeadlessSignIn {
       log("already check: code=" + code + " alreadyByInfo=" + alreadyByInfo + " todayPointValue=" + (infoNow ? infoNow.todayPointValue : "n/a"));
       var review = (code === CODE.MIDDLE_RISK || code === CODE.HIGH_RISK) ? risk === 'Review' : queueHas(store, "MIDDLE_RISK");
       var reject = (code === CODE.MIDDLE_RISK || code === CODE.HIGH_RISK) ? risk === 'Reject' : queueHas(store, "HIGH_RISK");
+
+      if (code === null && !success && !already && !review && !reject) {
+        log("no store result, fallback click");
+        if (clickByText(["签到","立即签到","今日签到","点击签到"])) {
+          await waitResponses(1, 30000);
+          var pr2 = parseSignResponse();
+          code = pr2.code; msg = pr2.msg; risk = pr2.risk;
+          success = code === CODE.SUCCESS || (code === null && queueHas(store, "CLOCK_REWARD"));
+          already = code === CODE.ALREADY || alreadyByInfo;
+          review = (code === CODE.MIDDLE_RISK || code === CODE.HIGH_RISK) ? risk === 'Review' : queueHas(store, "MIDDLE_RISK");
+          reject = (code === CODE.MIDDLE_RISK || code === CODE.HIGH_RISK) ? risk === 'Reject' : queueHas(store, "HIGH_RISK");
+        }
+      }
+
       var clock = store.taskClockResult || null;
       log("after sign: code=" + code + " msg=" + msg + " risk=" + risk + " success=" + success + " already=" + already);
 
@@ -232,12 +286,22 @@ public final class HeadlessSignIn {
           };
         })(),
         responses: S.responses,
+        bundle: bundle,
+        fallback: false,
         time: Date.now()
       };
     }
+    window.__autosignInjectCount = (window.__autosignInjectCount || 0) + 1;
     var storeNow = findStore();
-    if (!storeNow) return "retry";
-    main().catch(function(e){ S.result = { ok:false, message:"error: " + e, time:Date.now() }; });
+    if (!storeNow) {
+      // 前几次注入先等页面挂载；第 4 次起按文字点按钮兜底
+      if (window.__autosignInjectCount >= 4) {
+        main().catch(function(e){ S.result = { ok:false, message:"error: " + e, bundle:bundle, time:Date.now() }; });
+        return "started";
+      }
+      return "retry";
+    }
+    main().catch(function(e){ S.result = { ok:false, message:"error: " + e, bundle:bundle, time:Date.now() }; });
     return "started";
   } catch(e) {
     return "error: " + e;
