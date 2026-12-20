@@ -125,11 +125,24 @@ public final class AppRuntime {
     }
 
     private void setLoginToken(String jwt, String source) {
-        if (jwt.equals(token)) return;
+        long now = System.currentTimeMillis() / 1000L;
+        long newExp = expOf(jwt);
+        if (newExp > 0 && newExp <= now) {
+            Logs.log("Token", "忽略过期 token from " + source + " (exp=" + newExp + ")");
+            return;
+        }
+        String cur = token;
+        if (cur != null && !cur.isEmpty()) {
+            long curExp = expOf(cur);
+            if (curExp > now && newExp > 0 && newExp <= curExp) {
+                Logs.log("Token", "保留更新的 token (cur exp=" + curExp + ", new exp=" + newExp + ", from " + source + ")");
+                return;
+            }
+        }
         token = jwt;
         tokenTime = System.currentTimeMillis();
         prefs.edit().putString("token", jwt).putLong("token_time", tokenTime).apply();
-        Logs.log("Token", "loginToken from " + source + " (len=" + jwt.length() + ", exp=" + expOf(jwt) + ")");
+        Logs.log("Token", "loginToken from " + source + " (len=" + jwt.length() + ", exp=" + newExp + ")");
     }
 
     private static String extractJson(String json, String key) {
@@ -174,7 +187,8 @@ public final class AppRuntime {
         String t = token;
         if (t == null || t.isEmpty()) return false;
         long exp = expOf(t);
-        return exp <= 0 || (exp - System.currentTimeMillis() / 1000L) <= 2L * 24 * 3600;
+        long now = System.currentTimeMillis() / 1000L;
+        return exp <= 0 || (exp - now > 0 && exp - now <= 2L * 24 * 3600);
     }
 
     private void captureTokenFromWebView() {
