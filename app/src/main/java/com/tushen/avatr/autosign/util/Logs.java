@@ -32,6 +32,11 @@ public final class Logs {
         try {
             File f = logFile;
             if (f != null) {
+                if (f.exists() && f.length() > 512L * 1024L) {
+                    File old = new File(f.getParentFile(), f.getName() + ".1");
+                    if (old.exists()) old.delete();
+                    f.renameTo(old);
+                }
                 try (PrintWriter pw = new PrintWriter(new FileWriter(f, true))) {
                     pw.println(line);
                 }
